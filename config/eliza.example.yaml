@@ -1,0 +1,7 @@
+# Copy to config/eliza.yaml (gitignored). Only loopback or Tailscale (100.64.0.0/10) hosts are accepted.
+hub:
+  host: 127.0.0.1
+  port: 8765
+  # Add the Tailscale MagicDNS name here when the mesh is enabled, e.g. laptop.tailnet-name.ts.net
+  extra_allowed_hosts: []
+data_dir: data

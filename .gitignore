@@ -1,0 +1,17 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.ruff_cache/
+.pytest_cache/
+dist/
+node_modules/
+web/dist/
+
+# Runtime state and private data
+data/
+profile/
+quarantine/
+config/eliza.yaml
+config/profile.yaml
