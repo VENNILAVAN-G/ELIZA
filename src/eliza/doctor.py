@@ -10,8 +10,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+import httpx
+
 from eliza.core.audit import AuditLog
 from eliza.core.config import ElizaConfig, load_config
+from eliza.core.credentials import get_secret
 from eliza.core.errors import ConfigError
 
 MIN_NODE = (20, 19, 0)  # Vite requirement
@@ -104,8 +107,43 @@ def check_wheels(project_root: Path) -> Check:
     return Check("wheels", ok, "all dependencies resolve to wheels" if ok else out.stderr[-300:])
 
 
+def check_ollama(config: ElizaConfig) -> Check:
+    """The local fallback must be reachable and have its model pulled."""
+    spec = next((p for p in config.router.providers if p.kind == "ollama"), None)
+    if spec is None:
+        return Check("ollama", False, "no ollama provider configured")
+    model = spec.model_for("fast")
+    url = spec.base_url.rstrip("/") + "/api/tags"
+    try:
+        response = httpx.get(url, timeout=3.0, trust_env=False)  # never via a proxy
+        response.raise_for_status()
+        names = {m.get("name", "") for m in response.json().get("models", [])}
+    except (httpx.HTTPError, ValueError) as exc:
+        return Check(
+            "ollama", False, f"cannot reach {url}: {type(exc).__name__} (run: ollama serve)"
+        )
+    present = model in names or f"{model}:latest" in names
+    detail = f"{model} available" if present else f"model missing: run `ollama pull {model}`"
+    return Check("ollama", present, detail)
+
+
+def check_provider_keys(config: ElizaConfig) -> Check:
+    """Informational: cloud providers without a key are skipped by the router, not an error."""
+    parts = []
+    for spec in config.router.providers:
+        if spec.local or not spec.enabled:
+            continue
+        has = bool(spec.api_key_env and get_secret(spec.api_key_env))
+        parts.append(f"{spec.name}={'set' if has else 'not set (skipped)'}")
+    return Check("provider_keys", True, ", ".join(parts) or "no cloud providers")
+
+
 def run_checks(
-    config: ElizaConfig | None = None, *, deep: bool = False, project_root: Path | None = None
+    config: ElizaConfig | None = None,
+    *,
+    deep: bool = False,
+    providers: bool = False,
+    project_root: Path | None = None,
 ) -> list[Check]:
     results: list[Check] = []
     try:
@@ -117,6 +155,8 @@ def run_checks(
     results += [check_data_dir(cfg), check_audit(cfg)]
     if deep:
         results.append(check_wheels(project_root or Path.cwd()))
+    if providers:
+        results += [check_ollama(cfg), check_provider_keys(cfg)]
     return results
 
 

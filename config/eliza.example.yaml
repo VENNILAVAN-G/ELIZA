@@ -5,3 +5,39 @@ hub:
   # Add the Tailscale MagicDNS name here when the mesh is enabled, e.g. laptop.tailnet-name.ts.net
   extra_allowed_hosts: []
 data_dir: data
+
+privacy:
+  # A chat that does not say otherwise is private: local Ollama only, nothing leaves the machine.
+  # Set to false to default to cloud providers (each chat can still override with "private").
+  default_private: true
+
+router:
+  # Order of preference. Cloud providers without a key are skipped. Ollama is the local fallback.
+  chain: [groq, gemini, openrouter, ollama]
+  max_tokens_per_call: 2048
+  max_continuations: 3        # auto-continue replies cut off by a token cap
+  default_cooldown_seconds: 60
+  circuit_failure_threshold: 3
+  circuit_open_seconds: 120
+  # The provider list (names, base URLs, model names, rpm/tpm) has built-in defaults. Free-tier
+  # model names and limits change; verify them against each provider's current documentation.
+  # To override, replace the whole list under `providers:` using the same keys as the defaults:
+  #   providers:
+  #     - name: groq
+  #       kind: openai_compat
+  #       base_url: https://api.groq.com/openai/v1
+  #       api_key_env: GROQ_API_KEY
+  #       models: {fast: <model id>, deep: <model id>}
+  #       rpm: 30
+  #     - name: ollama
+  #       kind: ollama
+  #       base_url: http://127.0.0.1:11434
+  #       local: true
+  #       models: {fast: qwen2.5:3b}
+
+chat:
+  heartbeat_seconds: 15
+  max_messages: 50
+  max_message_chars: 32000
+  max_active_streams: 4
+  orphan_seconds: 60          # cancel a generation nobody is listening to

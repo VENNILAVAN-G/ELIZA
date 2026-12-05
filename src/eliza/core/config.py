@@ -1,4 +1,4 @@
-"""Configuration loading. Fail closed: unsafe bind addresses are rejected at load time."""
+"""Configuration loading. Fail closed: unsafe bind addresses and provider URLs are rejected."""
 
 from __future__ import annotations
 
@@ -6,14 +6,29 @@ import ipaddress
 import os
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal, Self
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from eliza.core.errors import ConfigError
+from eliza.core.net import is_loopback_host
 
 # Tailscale assigns addresses from the CGNAT range 100.64.0.0/10.
 _MESH_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are ELIZA, a careful personal assistant. Answer accurately and concisely in clear, "
+    "professional English. If you are unsure, say so instead of guessing."
+)
 
 
 class HubConfig(BaseModel):
@@ -40,8 +55,135 @@ class HubConfig(BaseModel):
         return hosts
 
 
+class ProviderSpec(BaseModel):
+    """One LLM endpoint. ``local`` providers must be loopback; cloud providers must be HTTPS."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(pattern=r"^[a-z0-9_-]{1,32}$")
+    kind: Literal["openai_compat", "ollama"]
+    base_url: str
+    api_key_env: str | None = None
+    local: bool = False
+    models: dict[str, str]
+    enabled: bool = True
+    rpm: int | None = Field(default=None, ge=1)
+    tpm: int | None = Field(default=None, ge=1)
+    keep_alive: str = "2m"  # Ollama only: how long the model stays loaded after a request
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if "fast" not in self.models:
+            raise ValueError(f"provider {self.name!r}: models must define a 'fast' tier")
+        parts = urlsplit(self.base_url)
+        host = parts.hostname or ""
+        if self.local:
+            if not is_loopback_host(host):
+                raise ValueError(f"provider {self.name!r}: local providers must use a loopback URL")
+            if parts.scheme not in ("http", "https"):
+                raise ValueError(f"provider {self.name!r}: base_url must be http(s)")
+        else:
+            if parts.scheme != "https" or not host:
+                raise ValueError(f"provider {self.name!r}: cloud providers must use https")
+            if not self.api_key_env:
+                raise ValueError(f"provider {self.name!r}: cloud providers need api_key_env")
+        if self.kind == "ollama" and not self.local:
+            raise ValueError(f"provider {self.name!r}: ollama providers must be local")
+        return self
+
+    def model_for(self, tier: str) -> str:
+        return self.models.get(tier) or self.models["fast"]
+
+
+def default_providers() -> list[ProviderSpec]:
+    # Model names and free-tier limits change often. Verify them against each provider's
+    # current documentation and override in config/eliza.yaml.
+    return [
+        ProviderSpec(
+            name="groq",
+            kind="openai_compat",
+            base_url="https://api.groq.com/openai/v1",
+            api_key_env="GROQ_API_KEY",
+            models={"fast": "llama-3.1-8b-instant", "deep": "llama-3.3-70b-versatile"},
+            rpm=30,
+        ),
+        ProviderSpec(
+            name="gemini",
+            kind="openai_compat",
+            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
+            api_key_env="GEMINI_API_KEY",
+            models={"fast": "gemini-2.5-flash-lite", "deep": "gemini-2.5-flash"},
+            rpm=10,
+        ),
+        ProviderSpec(
+            name="openrouter",
+            kind="openai_compat",
+            base_url="https://openrouter.ai/api/v1",
+            api_key_env="OPENROUTER_API_KEY",
+            models={"fast": "meta-llama/llama-3.3-70b-instruct:free"},
+            rpm=20,
+        ),
+        ProviderSpec(
+            name="ollama",
+            kind="ollama",
+            base_url="http://127.0.0.1:11434",
+            local=True,
+            models={"fast": "qwen2.5:3b"},
+        ),
+    ]
+
+
+class RouterConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    chain: list[str] = Field(default_factory=lambda: ["groq", "gemini", "openrouter", "ollama"])
+    providers: list[ProviderSpec] = Field(default_factory=default_providers)
+    max_tokens_per_call: int = Field(default=2048, ge=16)
+    max_continuations: int = Field(default=3, ge=0, le=10)
+    default_cooldown_seconds: float = Field(default=60.0, gt=0)
+    circuit_failure_threshold: int = Field(default=3, ge=1)
+    circuit_open_seconds: float = Field(default=120.0, gt=0)
+    connect_timeout: float = Field(default=5.0, gt=0)
+    read_timeout: float = Field(default=60.0, gt=0)
+    local_read_timeout: float = Field(default=180.0, gt=0)
+
+    @model_validator(mode="after")
+    def _check_chain(self) -> Self:
+        names = [p.name for p in self.providers]
+        if len(set(names)) != len(names):
+            raise ValueError("router.providers contains duplicate names")
+        unknown = [n for n in self.chain if n not in names]
+        if unknown:
+            raise ValueError(f"router.chain references unknown providers: {unknown}")
+        return self
+
+    def spec(self, name: str) -> ProviderSpec:
+        return next(p for p in self.providers if p.name == name)
+
+
+class PrivacyConfig(BaseModel):
+    # Fail closed: a chat that does not say otherwise is private (local model only).
+    default_private: bool = True
+
+
+class ChatConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    system_prompt: str = DEFAULT_SYSTEM_PROMPT
+    heartbeat_seconds: float = Field(default=15.0, gt=0)
+    max_messages: int = Field(default=50, ge=1)
+    max_message_chars: int = Field(default=32000, ge=1)
+    stream_ttl_seconds: float = Field(default=600.0, gt=0)
+    orphan_seconds: float = Field(default=60.0, gt=0)
+    max_active_streams: int = Field(default=4, ge=1)
+    max_events: int = Field(default=50000, ge=100)
+
+
 class ElizaConfig(BaseModel):
     hub: HubConfig = Field(default_factory=HubConfig)
+    router: RouterConfig = Field(default_factory=RouterConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
+    chat: ChatConfig = Field(default_factory=ChatConfig)
     data_dir: Path = Path("data")
 
 

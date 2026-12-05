@@ -1,11 +1,11 @@
 # ELIZA — Progress Tracker
 
-Current phase: **0 — Skeleton and gates** (implemented and verified in a Linux cloud workspace; Windows laptop verification pending, see below)
+Current phase: **1 — Router + streaming chat** (built and verified offline in a Linux cloud workspace; BOSS's Windows run with real Ollama pending)
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| 0 | Skeleton, config, audit chain, `eliza doctor`, gates, dependency spike | Built; awaiting Windows run by BOSS |
-| 1 | Router + streaming chat + Ollama + PrivacyWall | Not started |
+| 0 | Skeleton, config, audit chain, `eliza doctor`, gates, dependency spike | Done (verified on Windows, commit 11b72dd) |
+| 1 | Router + streaming chat + Ollama + PrivacyWall + Reader quarantine | Built; awaiting Windows + real Ollama run |
 | 2 | Memory v1 with write-gate | Not started |
 | 3 | Web grounding (Tanglish-aware query normalizer, dated citations) | Not started |
 | 4 | Cockpit PWA, device pairing, Tailscale, approvals | Not started |
@@ -15,6 +15,23 @@ Current phase: **0 — Skeleton and gates** (implemented and verified in a Linux
 | 8 | Studio: form-filler, PPT replicator, knowledge vault | Not started |
 | 9 | Second node, hardening, internal pen-test | Not started |
 | 10 | Plugins: voice, vision, daily briefing | Not started |
+
+## Phase 1 gate evidence (Linux workspace, Python 3.13.18; NOT Windows, NOT real Ollama)
+```
+$ uv run ruff check .                 -> All checks passed!
+$ uv run ruff format --check .        -> 42 files already formatted
+$ uv run pytest -m "not live"         -> 141 passed (run twice, same result)
+$ uv run python scripts/smoke_phase1.py
+    dry run against a scripted stand-in for Ollama on 127.0.0.1:11434:
+    22 passed, 4 skipped (no cloud keys), 0 failed
+    cloud branch dry-run against a mocked HTTPS transport: pass
+```
+What the dry run proves: real hub process, real sockets, SSE streaming, auto-continuation,
+Last-Event-ID resume, wall behavior, audit content. What it does not prove: behavior of the real
+`qwen2.5:3b`, real provider APIs, Ollama `keep_alive` on your install, or Windows specifics.
+The smoke script must be run by BOSS on the laptop with real Ollama; paste that output here.
+
+Decisions and limitations: `docs/ADR/0001-phase1-router-and-privacy.md` (awaiting approval).
 
 ## Phase 0 gate evidence
 Environment: Linux x86_64, Python 3.13.18, uv 0.11.32, Node v22.23.5. Not Windows.

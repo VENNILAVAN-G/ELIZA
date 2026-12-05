@@ -2,16 +2,91 @@
 
 
 class ElizaError(Exception):
-    """Base class for all ELIZA errors."""
+    """Base class for all ELIZA errors. ``code`` is a stable, machine-readable identifier."""
+
+    code = "error"
 
 
 class ConfigError(ElizaError):
     """Configuration is missing, malformed, or violates a security rule."""
 
+    code = "config_error"
+
 
 class AuditChainError(ElizaError):
     """The audit log is corrupt or has been tampered with."""
 
+    code = "audit_chain_error"
+
 
 class SecurityError(ElizaError):
     """A request or action was rejected by a security control."""
+
+    code = "security_error"
+
+
+class PrivacyViolation(SecurityError):
+    """An operation would move private data outside the local machine."""
+
+    code = "privacy_violation"
+
+
+class ProviderError(ElizaError):
+    """A single LLM provider failed. The router decides whether to fail over."""
+
+    code = "provider_error"
+
+    def __init__(self, provider: str, message: str) -> None:
+        super().__init__(f"{provider}: {message}")
+        self.provider = provider
+        self.message = message
+
+
+class RateLimited(ProviderError):
+    code = "rate_limited"
+
+    def __init__(self, provider: str, message: str, retry_after: float | None = None) -> None:
+        super().__init__(provider, message)
+        self.retry_after = retry_after
+
+
+class ProviderUnavailable(ProviderError):
+    """Timeout, connection failure, 5xx, malformed or incomplete stream."""
+
+    code = "unavailable"
+
+
+class ProviderAuthError(ProviderError):
+    code = "auth_error"
+
+
+class ModelNotFound(ProviderError):
+    code = "model_not_found"
+
+
+class ProviderBadRequest(ProviderError):
+    code = "bad_request"
+
+
+class ContentBlocked(ProviderError):
+    """The provider refused to continue (safety / content filter). Terminal; no failover."""
+
+    code = "content_blocked"
+
+
+class NoEligibleProvider(ElizaError):
+    code = "no_eligible_provider"
+
+    def __init__(self, reasons: dict[str, str]) -> None:
+        detail = ", ".join(f"{name}={reason}" for name, reason in reasons.items()) or "none"
+        super().__init__(f"no eligible provider ({detail})")
+        self.reasons = reasons
+
+
+class AllProvidersFailed(ElizaError):
+    code = "all_providers_failed"
+
+    def __init__(self, errors: dict[str, str]) -> None:
+        detail = ", ".join(f"{name}={code}" for name, code in errors.items()) or "none"
+        super().__init__(f"all providers failed ({detail})")
+        self.errors = errors
