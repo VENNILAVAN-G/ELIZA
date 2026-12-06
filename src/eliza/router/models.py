@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -43,6 +44,22 @@ class DoneEvent:
 
 
 RouterEvent = TokenEvent | StatusEvent | DoneEvent
+
+
+@dataclass(frozen=True)
+class DataEvent:
+    """A named structured event from a non-router producer (e.g. grounding sources)."""
+
+    name: str
+    data: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"[a-z][a-z_]{1,31}", self.name) or self.name in _RESERVED:
+            raise ValueError(f"invalid data event name {self.name!r}")
+
+
+_RESERVED = frozenset({"meta", "token", "status", "done", "error"})
+StreamEvent = RouterEvent | DataEvent
 
 
 @dataclass(frozen=True)

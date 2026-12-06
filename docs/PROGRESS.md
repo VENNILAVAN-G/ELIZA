@@ -1,13 +1,13 @@
 # ELIZA — Progress Tracker
 
-Current phase: **2 — Memory v1** (Windows run with the real model: 44 of 45 smoke checks passed; fix applied, re-run pending)
+Current phase: **3 — Web grounding** (built; mocked gates green in the Linux workspace; the live smoke on Windows is pending, so Phase 3 is NOT yet closed per CLAUDE.md invariant 8). Phase 2 is verified and committed (ab376fa).
 
 | Phase | Deliverable | Status |
 |---|---|---|
 | 0 | Skeleton, config, audit chain, `eliza doctor`, gates, dependency spike | Done (verified on Windows, commit 11b72dd) |
 | 1 | Router + streaming chat + Ollama + PrivacyWall + Reader quarantine | Done (verified on Windows with live Ollama `qwen2.5:3b`, commit 623da64) |
-| 2 | Memory v1: SQLite + sqlite-vec + FTS5, provenance, write-gate, hybrid retrieval | Built; Windows run 44/45 (1 smoke-query wording fix applied); awaiting 47/47 re-run |
-| 3 | Web grounding (Tanglish-aware query normalizer, dated citations) | Not started |
+| 2 | Memory v1: SQLite + sqlite-vec + FTS5, provenance, write-gate, hybrid retrieval | Done (verified on Windows with real `bge-small-en-v1.5`, 47/47 smoke, commit ab376fa) |
+| 3 | Web grounding (Tanglish-aware query normalizer, dated citations) | Built; ruff + 408 mocked tests green; awaiting BOSS's online `smoke_phase3.py` on Windows |
 | 4 | Cockpit PWA, device pairing, Tailscale, approvals | Not started |
 | 5 | Fast-path, browser/desktop agent, PAUSED_FOR_HUMAN, kill-switch, undo | Not started |
 | 6 | Radar: Android forwarder, Gmail IMAP, Windows notifications | Not started |
@@ -15,6 +15,25 @@ Current phase: **2 — Memory v1** (Windows run with the real model: 44 of 45 sm
 | 8 | Studio: form-filler, PPT replicator, knowledge vault | Not started |
 | 9 | Second node, hardening, internal pen-test | Not started |
 | 10 | Plugins: voice, vision, daily briefing | Not started |
+
+## Phase 3 gate evidence (Linux workspace, Python 3.13.18; NOT Windows, NO internet)
+```
+$ uv run ruff check .                 -> All checks passed!
+$ uv run ruff format --check .        -> 71 files already formatted
+$ uv run pytest -m "not live"         -> 408 passed (252 from Phases 0-2, 156 new)
+$ uv run eliza doctor --web           -> 10/10 (new `grounding` check)
+$ uv run python scripts/smoke_phase3.py --offline
+    18 passed, 2 skipped, 0 failed  (LOCAL + HUB sections: real hub process, real DNS for
+    localhost, a real loopback HTTP server that received 0 requests, 403 without private=false)
+```
+Built: `src/eliza/grounding/` (glossary, normalizer, safe_fetch, search, gemini, extract,
+pipeline), `hub/ask_api.py` (`POST /v1/ask/stream`, `POST /v1/normalize`), `GroundingConfig`,
+`PrivacyWall.require_internet`, `DataEvent` + custom producers in `StreamManager`, CLI
+`eliza ask|normalize`, `eliza doctor --web`, ADR-0003, SSRF section in the security skill.
+NOT verified (BOSS must run on Windows with internet): real ddgs search and rate limits, real page
+fetch/extraction and dates, end-to-end `/v1/ask/stream` with a live model, Gemini native grounding,
+and Tanglish query quality on real questions. Decisions and limitations: `docs/ADR/0003-phase3-web-grounding.md`
+(proposed; BOSS has not reviewed it).
 
 ## Phase 2 gate evidence (Linux workspace, Python 3.13.18; NOT Windows, NOT the real embedding model)
 ```
@@ -43,18 +62,33 @@ Doctor check counts changed because `sqlite_vec` is now a default check: default
 Decisions and limitations: `docs/ADR/0002-phase2-memory.md` (approved by BOSS's instruction;
 text written after that instruction, so review it).
 
-## Phase 2 Windows run by BOSS (real `fastembed:BAAI/bge-small-en-v1.5`, dim=384)
+## Phase 2 final verification by BOSS (Windows 11, commit ab376fa, pushed to VENNILAVAN-G/ELIZA)
+```
+$ uv run ruff check .                   -> All checks passed!
+$ uv run ruff format --check .          -> 56 files already formatted
+$ uv run pytest -m "not live"           -> 252 passed
+$ uv run eliza doctor --deep            -> 10/10 (sqlite-vec v0.1.9, FTS5 available)
+$ uv run eliza doctor --memory          -> 10/10 (fastembed:BAAI/bge-small-en-v1.5 dim=384)
+$ uv run python scripts\smoke_phase2.py -> 47 passed, 0 skipped, 0 failed
+    calibration: unrelated-query ceiling 0.554, weakest expected match 0.732,
+    margin +0.046, 0 stray vector hits
+```
+Tuning decision (BOSS): `min_vector_similarity` 0.54 -> 0.60, synced in `core/config.py`,
+`config/eliza.example.yaml` and the tests. Margin above the ceiling is +0.046 and the weakest
+expected match sits 0.132 above the floor. Still a single-machine calibration.
+
+## Phase 2 first Windows run by BOSS (real `fastembed:BAAI/bge-small-en-v1.5`, dim=384)
 ```
 $ uv run eliza doctor --deep          -> 10/10 (sqlite-vec v0.1.9, FTS5 available)
 $ uv run eliza doctor --memory        -> 10/10 (embedder dim=384)
 $ uv run pytest -m "not live"         -> 252 passed
 $ uv run python scripts\smoke_phase2.py -> 44 passed, 0 skipped, 1 failed
-    FAIL: semantic query 'what dish do I enjoy eating' (expected memory not in top 2; sims 0.497, 0.600)
+    FAIL: semantic query 'what dish do I enjoy eating' (expected memory not in top 2; sims 0.497, 0.540)
     related/unrelated similarity: 0.93/0.42, 0.79/0.44, 0.68/0.41
     semantic hits: 0.646-0.796; unrelated-query ceiling 0.509 (one query)
     paraphrase dedupe: merged, similarity 0.9937 (threshold 0.92)
 ```
-Follow-up (this patch): `min_vector_similarity` 0.0 -> 0.60 as requested; the food query reworded to
+Follow-up (superseded by the final run above): `min_vector_similarity` 0.0 -> 0.54; the food query reworded to
 `which food do I like the most`; the smoke now also reports each expected memory's similarity,
 requires it to arrive via the vector signal, and measures the unrelated-query ceiling over six
 queries (two new checks, so a clean run is 47/47). The reworded query could not be measured in

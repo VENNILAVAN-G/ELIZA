@@ -59,14 +59,15 @@ ADR-0001 (Phase 1) is treated as accepted following BOSS's verified Phase 1 run 
 ## Known limitations
 - `dedupe_similarity` (0.92) is a heuristic. On BOSS's Windows machine a close paraphrase of an
   existing memory scored 0.994 and merged; paraphrases in the 0.8-0.92 band would be kept separate.
-- `min_vector_similarity` is 0.60, set by BOSS from one real-model run (bge-small-en-v1.5): one
-  unrelated query's best similarity was 0.509; good semantic matches were 0.646-0.796. This is a
-  thin basis: the margin to the ceiling is 0.03, and one natural-language query ("what dish do I
-  enjoy eating" against "My favourite food is masala dosa...") produced hits at only 0.60 and 0.50,
-  so a legitimate match can sit at or below the floor. The floor trades recall for precision and
-  applies to the vector side only (lexical matches are unaffected). It is specific to this model;
-  `smoke_phase2.py` now measures the ceiling over six unrelated queries and the weakest expected
-  match, and fails if the floor is not above the ceiling.
+- `min_vector_similarity` is 0.60, set by BOSS from the verified Phase 2 run (commit ab376fa,
+  bge-small-en-v1.5): the unrelated-query ceiling over six queries is 0.554, the weakest expected
+  semantic match is 0.732, so the margin above the ceiling is +0.046 with 0 stray vector hits.
+  (An earlier 0.54 setting sat only 0.03 above a one-query ceiling; one vague natural-language
+  query scored 0.54 and 0.50 against its target, so a legitimate but loosely worded match can fall
+  below any floor.) The floor trades recall for precision and applies to the vector side only
+  (lexical matches are unaffected). It is specific to this model and this machine's measurements;
+  `smoke_phase2.py` measures the ceiling and the weakest expected match, and fails if the floor is
+  not above the ceiling.
 - `bge-small-en` is English-focused. Quality on Tanglish or Tamil script is unverified. FTS5's
   `unicode61` tokenizer splits Tamil words at combining vowel signs, so Tamil lexical matching is
   fragment-level; Tamil retrieval relies on the vector side. A multilingual model is a config

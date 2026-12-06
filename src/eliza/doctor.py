@@ -175,12 +175,37 @@ def check_embedder(config: ElizaConfig) -> Check:
     return Check("embedder", len(vector) == embedder.dim, f"{embedder.id} dim={embedder.dim}")
 
 
+def check_grounding() -> Check:
+    """Web-grounding dependencies import, the SSRF guard blocks a canary set, normalizer works."""
+    import trafilatura  # noqa: F401
+    from ddgs import DDGS  # noqa: F401
+
+    from eliza.core.errors import FetchBlocked
+    from eliza.grounding.normalizer import normalize_query
+    from eliza.grounding.safe_fetch import check_url_syntax, ip_is_public
+
+    for url in ("file:///etc/passwd", "http://user:pw@example.com/", "http://example.com:8080/"):
+        try:
+            check_url_syntax(url)
+        except FetchBlocked:
+            continue
+        return Check("grounding", False, f"fetch guard accepted {url}")
+    if any(ip_is_public(a) for a in ("127.0.0.1", "10.0.0.1", "169.254.169.254", "100.64.0.1")):
+        return Check("grounding", False, "ip policy accepted a non-public address")
+    if normalize_query("inniku thangam vilai enna").query != "today gold price":
+        return Check("grounding", False, "normalizer self-test failed")
+    return Check(
+        "grounding", True, "ddgs + trafilatura import; fetch guard and normalizer self-test ok"
+    )
+
+
 def run_checks(
     config: ElizaConfig | None = None,
     *,
     deep: bool = False,
     providers: bool = False,
     memory: bool = False,
+    web: bool = False,
     project_root: Path | None = None,
 ) -> list[Check]:
     results: list[Check] = []
@@ -197,6 +222,8 @@ def run_checks(
         results += [check_ollama(cfg), check_provider_keys(cfg)]
     if memory:
         results.append(check_embedder(cfg))
+    if web:
+        results.append(check_grounding())
     return results
 
 

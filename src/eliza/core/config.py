@@ -196,8 +196,9 @@ class MemoryConfig(BaseModel):
     max_k: int = Field(default=50, ge=1)
     rrf_k: int = Field(default=60, ge=1)
     # Drops vector hits below this cosine similarity. 0.60 is calibrated for the default
-    # BAAI/bge-small-en-v1.5 only (smoke-measured on one machine: unrelated queries <= 0.51,
-    # good matches >= 0.65). Recalibrate with scripts/smoke_phase2.py after changing the model.
+    # BAAI/bge-small-en-v1.5 only (smoke-measured on BOSS's machine: unrelated-query
+    # ceiling 0.554, weakest expected match 0.732). Recalibrate with scripts/smoke_phase2.py
+    # after changing the model.
     min_vector_similarity: float = Field(default=0.60, ge=-1.0, le=1.0)
     max_pending: int = Field(default=200, ge=1)
 
@@ -208,12 +209,40 @@ class MemoryConfig(BaseModel):
         return self
 
 
+class GroundingConfig(BaseModel):
+    """Web grounding. A grounded question always leaves the machine, so it needs private=false."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    region: str = Field(default="in-en", pattern=r"^[a-z]{2}-[a-z]{2}$")
+    max_results: int = Field(default=6, ge=1, le=20)
+    fetch_top: int = Field(default=3, ge=0, le=8)
+    max_per_host: int = Field(default=2, ge=1, le=8)
+    search_timeout: float = Field(default=15.0, gt=0)
+    connect_timeout: float = Field(default=5.0, gt=0)
+    fetch_timeout: float = Field(default=10.0, gt=0)
+    max_page_bytes: int = Field(default=1_500_000, ge=10_000, le=10_000_000)
+    max_redirects: int = Field(default=3, ge=0, le=5)
+    max_excerpt_chars: int = Field(default=2500, ge=200, le=20000)
+    max_evidence_chars: int = Field(default=9000, ge=500, le=60000)
+    question_max_chars: int = Field(default=500, ge=10, le=4000)
+    stale_days: int = Field(default=14, ge=1, le=3650)
+    # Gemini native search grounding is the fallback when the primary search backend fails.
+    gemini_fallback: bool = True
+    gemini_model: str = Field(default="gemini-2.5-flash", pattern=r"^[A-Za-z0-9._-]{1,64}$")
+    gemini_api_key_env: str = "GEMINI_API_KEY"
+    # Conservative in-process daily cap. The real free-tier grounding quota is unverified.
+    gemini_max_per_day: int = Field(default=20, ge=1)
+
+
 class ElizaConfig(BaseModel):
     hub: HubConfig = Field(default_factory=HubConfig)
     router: RouterConfig = Field(default_factory=RouterConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     chat: ChatConfig = Field(default_factory=ChatConfig)
     memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    grounding: GroundingConfig = Field(default_factory=GroundingConfig)
     data_dir: Path = Path("data")
 
 

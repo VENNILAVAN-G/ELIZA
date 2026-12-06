@@ -33,6 +33,12 @@ class PrivacyWall:
             self._record("provider", spec.name)
             raise PrivacyViolation(f"private request may not use non-local provider {spec.name!r}")
 
+    def require_internet(self, *, private: bool, purpose: str) -> None:
+        """Call-boundary check for code that owns its own sockets (search libraries, fetchers)."""
+        if private:
+            self._record("internet", purpose[:100])
+            raise PrivacyViolation(f"private request may not use the internet ({purpose})")
+
     def authorize_host(self, host: str, *, private: bool) -> None:
         if private and not is_loopback_host(host):
             self._record("host", host[:100])

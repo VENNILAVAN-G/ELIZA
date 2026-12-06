@@ -26,11 +26,13 @@ from eliza.core.audit import AuditLog
 from eliza.core.config import ElizaConfig
 from eliza.core.errors import ElizaError
 from eliza.router.models import (
+    DataEvent,
     DoneEvent,
     Message,
     RouterEvent,
     RouterRequest,
     StatusEvent,
+    StreamEvent,
     TokenEvent,
 )
 
@@ -120,7 +122,13 @@ class StreamManager:
         self._sweep()
         return self._streams.get(stream_id)
 
-    async def start(self, request: RouterRequest) -> ChatStream:
+    async def start(
+        self,
+        request: RouterRequest,
+        *,
+        producer: AsyncIterator[StreamEvent] | None = None,
+        kind: str = "chat",
+    ) -> ChatStream:
         self._sweep()
         if self.active_count() >= self._config.chat.max_active_streams:
             raise HTTPException(status_code=429, detail="too many active streams")
@@ -146,9 +154,10 @@ class StreamManager:
                 "private": request.private,
                 "tier": request.tier,
                 "messages": len(request.messages),
+                "kind": kind,
             },
         )
-        stream.task = asyncio.create_task(self._run(stream, request))
+        stream.task = asyncio.create_task(self._run(stream, request, producer))
         stream.task.add_done_callback(partial(self._on_task_done, stream))
         return stream
 
@@ -202,9 +211,14 @@ class StreamManager:
             stream.done = True
             stream.cond.notify_all()
 
-    async def _run(self, stream: ChatStream, request: RouterRequest) -> None:
+    async def _run(
+        self,
+        stream: ChatStream,
+        request: RouterRequest,
+        producer: AsyncIterator[StreamEvent] | None = None,
+    ) -> None:
         outcome: dict[str, Any] = {"status": "ok"}
-        agen = self._router.stream(request)
+        agen = producer if producer is not None else self._router.stream(request)
         try:
             async for event in agen:
                 if isinstance(event, TokenEvent):
@@ -212,6 +226,8 @@ class StreamManager:
                     await self._publish(stream, "token", {"text": event.text})
                 elif isinstance(event, StatusEvent):
                     await self._publish(stream, "status", {"kind": event.kind, **event.detail})
+                elif isinstance(event, DataEvent):
+                    await self._publish(stream, event.name, event.data)
                 elif isinstance(event, DoneEvent):
                     outcome.update(
                         provider=event.provider,

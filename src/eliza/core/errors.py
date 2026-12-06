@@ -118,3 +118,33 @@ class EmbedderMismatch(MemoryStoreError):
 
 class MemoryNotFound(MemoryStoreError):
     code = "memory_not_found"
+
+
+class GroundingError(ElizaError):
+    """Web grounding failed (search, fetch, extraction or synthesis)."""
+
+    code = "grounding_error"
+
+
+class SearchUnavailable(GroundingError):
+    """No search backend could return results (rate limited, offline, or not configured)."""
+
+    code = "search_unavailable"
+
+
+class FetchBlocked(SecurityError):
+    """A URL was refused by the fetch guard (SSRF policy, content type, size, redirect rules)."""
+
+    code = "fetch_blocked"
+
+
+class FetchFailed(GroundingError):
+    """A permitted fetch failed (HTTP error, timeout, transport error)."""
+
+    code = "fetch_failed"
+
+
+class NoSources(GroundingError):
+    """Search and fetch produced nothing usable to ground an answer."""
+
+    code = "no_sources"

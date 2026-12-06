@@ -13,6 +13,9 @@ from eliza import __version__
 from eliza.core.audit import AuditLog
 from eliza.core.config import ElizaConfig, load_config
 from eliza.core.errors import AuditChainError, ElizaError, MemoryStoreError
+from eliza.grounding import build_pipeline
+from eliza.grounding.pipeline import GroundingPipeline
+from eliza.hub.ask_api import build_ask_router
 from eliza.hub.chat import RouterLike, StreamManager, build_chat_router
 from eliza.hub.memory_api import build_memory_router
 from eliza.memory import MemoryStore
@@ -44,11 +47,16 @@ def create_app(
     *,
     router: RouterLike | None = None,
     memory: MemoryStore | None = None,
+    grounding: GroundingPipeline | None = None,
 ) -> FastAPI:
     audit_log = audit or AuditLog(config.data_dir / "audit.jsonl")
     allowed = config.hub.allowed_hosts()
     owned_router = router is None
-    active_router: RouterLike = router or Router(config.router, PrivacyWall(audit_log), audit_log)
+    wall = PrivacyWall(audit_log)
+    active_router: RouterLike = router or Router(config.router, wall, audit_log)
+    pipeline = grounding
+    if pipeline is None and config.grounding.enabled:
+        pipeline = build_pipeline(config, wall, audit_log, active_router)
     manager = StreamManager(config, active_router, audit_log)
     owned_memory = memory is None and config.memory.enabled
 
@@ -64,6 +72,8 @@ def create_app(
         store = getattr(app.state, "memory", None)
         if store is not None and (owned_memory or memory is not None):
             await store.close()
+        if pipeline is not None:
+            await pipeline.aclose()
         if owned_router:
             await active_router.aclose()
         audit_log.append("hub.stop", {})
@@ -92,6 +102,8 @@ def create_app(
     app.state.memory_error = "memory not started"
     app.include_router(build_chat_router(config, lambda: manager))
     app.include_router(build_memory_router())
+    app.state.grounding = pipeline
+    app.include_router(build_ask_router(config, lambda: manager, lambda: pipeline))
 
     @app.exception_handler(MemoryStoreError)
     async def _memory_error(_request: Request, exc: MemoryStoreError) -> JSONResponse:

@@ -18,7 +18,37 @@ from eliza.doctor import format_report, run_checks
 def _chat(args: argparse.Namespace) -> int:
     body: dict = {"messages": [{"role": "user", "content": args.prompt}], "tier": args.tier}
     body["private"] = not args.cloud
-    url = args.url.rstrip("/") + "/v1/chat/stream"
+    return _stream(args, "/v1/chat/stream", body)
+
+
+def _ask(args: argparse.Namespace) -> int:
+    body: dict = {"question": args.question, "tier": args.tier, "private": False}
+    return _stream(args, "/v1/ask/stream", body)
+
+
+def _normalize(args: argparse.Namespace) -> int:
+    from eliza.grounding.normalizer import normalize_query
+
+    n = normalize_query(args.text)
+    sys.stdout.write(
+        json.dumps(
+            {
+                "query": n.query,
+                "language": n.language,
+                "time_sensitive": n.time_sensitive,
+                "translated": [list(p) for p in n.translated],
+                "warnings": list(n.warnings),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n"
+    )
+    return 0
+
+
+def _stream(args: argparse.Namespace, path: str, body: dict) -> int:
+    url = args.url.rstrip("/") + path
     event = ""
     try:
         with httpx.stream(
@@ -43,6 +73,21 @@ def _chat(args: argparse.Namespace) -> int:
                             f"\n\n[provider={data['provider']} model={data['model']} "
                             f"finish={data['finish_reason']} truncated={data['truncated']}]\n"
                         )
+                    elif event == "normalized":
+                        sys.stderr.write(
+                            f"[query: {data['query']!r} language={data['language']} "
+                            f"time_sensitive={data['time_sensitive']}]\n"
+                        )
+                    elif event == "sources":
+                        for s in data["sources"]:
+                            sys.stderr.write(
+                                f"[{s['n']}] {s['title'] or s['host']} ({s['host']}) "
+                                f"published={s['published'] or 'undated'} {s['mode']} {s['url']}\n"
+                            )
+                    elif event == "warning":
+                        sys.stderr.write(f"WARNING {data['code']}: {data['message']}\n")
+                    elif event == "grounding":
+                        sys.stderr.write(f"[grounding: {data}]\n")
                     elif event == "error":
                         sys.stderr.write(f"\nerror: {data['code']}: {data['message']}\n")
                         return 1
@@ -196,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     doctor.add_argument("--deep", action="store_true", help="also resolve dependencies for Windows")
     doctor.add_argument("--providers", action="store_true", help="also check Ollama and key slots")
     doctor.add_argument("--memory", action="store_true", help="also load the local embedding model")
+    doctor.add_argument("--web", action="store_true", help="also check web-grounding dependencies")
     serve = sub.add_parser("serve", help="run the hub")
     serve.add_argument("--config", default=None)
     chat = sub.add_parser("chat", help="send one prompt to a running hub and stream the reply")
@@ -203,6 +249,13 @@ def main(argv: list[str] | None = None) -> int:
     chat.add_argument("--cloud", action="store_true", help="allow cloud providers (default: local)")
     chat.add_argument("--tier", choices=["fast", "deep"], default="fast")
     chat.add_argument("--url", default="http://127.0.0.1:8765")
+
+    ask = sub.add_parser("ask", help="answer a question from the web with dated citations")
+    ask.add_argument("question")
+    ask.add_argument("--tier", choices=["fast", "deep"], default="fast")
+    ask.add_argument("--url", default="http://127.0.0.1:8765")
+    norm = sub.add_parser("normalize", help="show the search query for a Tanglish/English question")
+    norm.add_argument("text")
 
     memory = sub.add_parser("memory", help="manage ELIZA's memory (talks to the running hub)")
     memory.add_argument("--url", default="http://127.0.0.1:8765")
@@ -231,12 +284,18 @@ def main(argv: list[str] | None = None) -> int:
     load_env()
 
     if args.command == "doctor":
-        checks = run_checks(deep=args.deep, providers=args.providers, memory=args.memory)
+        checks = run_checks(
+            deep=args.deep, providers=args.providers, memory=args.memory, web=args.web
+        )
         sys.stdout.write(format_report(checks) + "\n")
         return 0 if all(c.ok for c in checks) else 1
 
     if args.command == "chat":
         return _chat(args)
+    if args.command == "ask":
+        return _ask(args)
+    if args.command == "normalize":
+        return _normalize(args)
 
     if args.command == "memory":
         if args.memory_command == "fetch-model":

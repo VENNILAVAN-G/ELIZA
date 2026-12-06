@@ -57,3 +57,16 @@ memory:
   default_k: 8
   max_k: 50
   max_pending: 200                    # review-inbox cap
+
+grounding:
+  enabled: true
+  region: in-en                       # ddgs region code
+  max_results: 6
+  fetch_top: 3                        # pages fetched and extracted per question
+  max_per_host: 2
+  max_page_bytes: 1500000
+  max_redirects: 3
+  stale_days: 14                      # time-sensitive questions warn when no source is this fresh
+  gemini_fallback: true               # native google_search grounding when the primary search fails
+  gemini_model: gemini-2.5-flash      # verify against current Gemini documentation
+  gemini_max_per_day: 20              # conservative in-process cap; the real quota is unverified
