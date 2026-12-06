@@ -131,6 +131,12 @@ async def test_internal_targets_are_blocked(url):
         await resolve_target(url, resolver_for(mapping))
 
 
+@pytest.mark.parametrize("url", ["http://2130706433/", "http://0x7f000001/", "http://0x0a000001/"])
+async def test_numeric_ipv4_literals_blocked_without_dns(url):
+    with pytest.raises(FetchBlocked, match="non_public_address"):
+        await resolve_target(url, resolver_for({}))
+
+
 async def test_dns_rebinding_mixed_answers_are_blocked():
     # One public and one private A record: refuse, do not pick the "good" one.
     with pytest.raises(FetchBlocked, match="non_public_address"):

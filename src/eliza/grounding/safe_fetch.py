@@ -112,6 +112,13 @@ async def resolve_target(url: str, resolver: Resolver = default_resolver) -> Tar
     try:
         if host.isdigit() and int(host) <= 0xFFFFFFFF:
             addresses = [str(ipaddress.IPv4Address(int(host)))]
+        elif (
+            host.startswith("0x")
+            and len(host) > 2
+            and all(c in "0123456789abcdef" for c in host[2:])
+            and int(host, 16) <= 0xFFFFFFFF
+        ):
+            addresses = [str(ipaddress.IPv4Address(int(host, 16)))]
         else:
             ipaddress.ip_address(host)
             addresses = [host]  # IP literal: validated directly, no DNS

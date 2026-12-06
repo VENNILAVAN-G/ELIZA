@@ -1,6 +1,6 @@
 # ADR-0003: Phase 3 decisions (web grounding, Tanglish normalizer, SSRF-safe fetch)
 
-Status: proposed; implemented following BOSS's instruction to begin Phase 3. `ARCHITECTURE.md` is
+Status: accepted; implemented following BOSS's instruction to begin Phase 3. `ARCHITECTURE.md` is
 not modified; these decisions refine its "Web search" row and the Gemini grounding note.
 
 ## Decisions
