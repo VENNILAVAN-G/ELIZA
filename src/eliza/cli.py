@@ -1,10 +1,12 @@
-"""Command-line entry point: ``eliza doctor``, ``eliza serve`` and ``eliza chat``."""
+"""Command-line entry point: ``eliza doctor | serve | chat | memory``."""
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
+from typing import Any
 
 import httpx
 
@@ -19,7 +21,9 @@ def _chat(args: argparse.Namespace) -> int:
     url = args.url.rstrip("/") + "/v1/chat/stream"
     event = ""
     try:
-        with httpx.stream("POST", url, json=body, timeout=httpx.Timeout(10.0, read=300.0)) as resp:
+        with httpx.stream(
+            "POST", url, json=body, timeout=httpx.Timeout(10.0, read=300.0), trust_env=False
+        ) as resp:
             if resp.status_code != 200:
                 resp.read()
                 sys.stderr.write(f"error: HTTP {resp.status_code}: {resp.text[:300]}\n")
@@ -48,12 +52,150 @@ def _chat(args: argparse.Namespace) -> int:
     return 0
 
 
+def _call(args: argparse.Namespace, method: str, path: str, body: dict | None = None) -> Any:
+    url = args.url.rstrip("/") + path
+    try:
+        response = httpx.request(
+            method, url, json=body if body is not None else {}, timeout=60.0, trust_env=False
+        )
+    except httpx.HTTPError as exc:
+        sys.stderr.write(f"cannot reach the hub at {args.url}: {type(exc).__name__}\n")
+        return None
+    if response.status_code >= 400:
+        sys.stderr.write(f"error: HTTP {response.status_code}: {response.text[:300]}\n")
+        return None
+    return response.json()
+
+
+def _print_records(records: list[dict]) -> None:
+    for r in records:
+        sys.stdout.write(
+            f"[{r['id']}] ({r['kind']}, {r['provenance']}, x{r['mention_count']}) {r['text']}\n"
+        )
+    if not records:
+        sys.stdout.write("(none)\n")
+
+
+def _memory_hub_command(args: argparse.Namespace) -> int:
+    cmd = args.memory_command
+    result: Any
+    if cmd == "remember":
+        result = _call(args, "POST", "/v1/memory/remember", {"text": args.text, "kind": args.kind})
+        if result is not None:
+            suffix = f" id={result['id']}" if result["id"] is not None else ""
+            sys.stdout.write(f"{result['action']}: {result['reason']}{suffix}\n")
+    elif cmd == "search":
+        result = _call(args, "POST", "/v1/memory/search", {"query": args.query, "k": args.k})
+        if result is not None:
+            for h in result["hits"]:
+                sys.stdout.write(
+                    f"[{h['id']}] score={h['score']} via={','.join(h['matched_by'])} "
+                    f"sim={h['similarity']} {h['text']}\n"
+                )
+            if not result["hits"]:
+                sys.stdout.write("(no matches)\n")
+            if result["degraded"]:
+                sys.stdout.write(f"WARNING: lexical-only results: {result['degraded_reason']}\n")
+    elif cmd == "list":
+        result = _call(args, "GET", "/v1/memory")
+        if result is not None:
+            _print_records(result["memories"])
+    elif cmd == "inbox":
+        result = _call(args, "GET", "/v1/memory/inbox")
+        if result is not None:
+            _print_records(result["pending"])
+    elif cmd == "approve":
+        result = _call(args, "POST", f"/v1/memory/inbox/{args.id}/approve")
+        if result is not None:
+            sys.stdout.write(f"approved {args.id}\n")
+    elif cmd == "reject":
+        result = _call(args, "POST", f"/v1/memory/inbox/{args.id}/reject")
+        if result is not None:
+            sys.stdout.write(f"rejected {args.id}\n")
+    elif cmd == "forget":
+        result = _call(args, "DELETE", f"/v1/memory/{args.id}")
+        if result is not None:
+            sys.stdout.write(f"forgotten {args.id}\n")
+    elif cmd == "stats":
+        result = _call(args, "GET", "/v1/memory/stats")
+        if result is not None:
+            sys.stdout.write(json.dumps(result, indent=2) + "\n")
+    else:  # export
+        result = _call(args, "POST", "/v1/memory/export")
+        if result is not None:
+            sys.stdout.write(f"wrote {result['path']}\n")
+    return 0 if result is not None else 1
+
+
+def _hub_is_running(url: str) -> bool:
+    try:
+        return (
+            httpx.get(url.rstrip("/") + "/health", timeout=2.0, trust_env=False).status_code == 200
+        )
+    except httpx.HTTPError:
+        return False
+
+
+def _fetch_model() -> int:
+    """The only command that downloads the embedding model; the hub never downloads."""
+    from eliza.core.config import load_config
+    from eliza.memory.embedding import FastEmbedEmbedder
+
+    config = load_config()
+    mem = config.memory
+    if mem.embedder != "fastembed":
+        sys.stdout.write("memory.embedder is not 'fastembed'; nothing to download.\n")
+        return 0
+    cache = mem.model_cache_dir or (config.data_dir / "models")
+    sys.stdout.write(
+        f"downloading {mem.fastembed_model} to {cache} (one-time, needs internet)...\n"
+    )
+    try:
+        embedder = FastEmbedEmbedder(mem.fastembed_model, cache, allow_download=True)
+        embedder.embed(["warm-up"])
+    except ElizaError as exc:
+        sys.stderr.write(f"failed: {exc}\n")
+        return 1
+    sys.stdout.write(f"ready: {embedder.id} dim={embedder.dim}\n")
+    return 0
+
+
+def _reindex(args: argparse.Namespace) -> int:
+    from eliza.core.audit import AuditLog
+    from eliza.core.config import load_config
+    from eliza.memory import MemoryStore
+
+    if _hub_is_running(args.url):
+        sys.stderr.write(
+            "the hub is running; stop it first (the hub is the only database writer).\n"
+        )
+        return 1
+    config = load_config()
+
+    async def run() -> int:
+        store = MemoryStore.create(config, AuditLog(config.data_dir / "audit.jsonl"))
+        await store.open(for_reindex=True)
+        try:
+            return await store.reindex()
+        finally:
+            await store.close()
+
+    try:
+        count = asyncio.run(run())
+    except ElizaError as exc:
+        sys.stderr.write(f"reindex failed: {exc}\n")
+        return 1
+    sys.stdout.write(f"reindexed {count} memories with {config.memory.embedder}\n")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="eliza")
     sub = parser.add_subparsers(dest="command", required=True)
     doctor = sub.add_parser("doctor", help="check the environment and invariants")
     doctor.add_argument("--deep", action="store_true", help="also resolve dependencies for Windows")
     doctor.add_argument("--providers", action="store_true", help="also check Ollama and key slots")
+    doctor.add_argument("--memory", action="store_true", help="also load the local embedding model")
     serve = sub.add_parser("serve", help="run the hub")
     serve.add_argument("--config", default=None)
     chat = sub.add_parser("chat", help="send one prompt to a running hub and stream the reply")
@@ -61,17 +203,47 @@ def main(argv: list[str] | None = None) -> int:
     chat.add_argument("--cloud", action="store_true", help="allow cloud providers (default: local)")
     chat.add_argument("--tier", choices=["fast", "deep"], default="fast")
     chat.add_argument("--url", default="http://127.0.0.1:8765")
+
+    memory = sub.add_parser("memory", help="manage ELIZA's memory (talks to the running hub)")
+    memory.add_argument("--url", default="http://127.0.0.1:8765")
+    msub = memory.add_subparsers(dest="memory_command", required=True)
+    remember = msub.add_parser("remember", help="add a memory as user-stated")
+    remember.add_argument("text")
+    remember.add_argument(
+        "--kind",
+        default="fact",
+        choices=["identity", "preference", "project", "study", "fact", "other"],
+    )
+    search = msub.add_parser("search", help="hybrid (lexical + vector) search")
+    search.add_argument("query")
+    search.add_argument("-k", type=int, default=None)
+    msub.add_parser("list", help="list active memories")
+    msub.add_parser("inbox", help="list pending memories awaiting review")
+    for name in ("approve", "reject", "forget"):
+        item = msub.add_parser(name, help=f"{name} a memory by id")
+        item.add_argument("id", type=int)
+    msub.add_parser("stats", help="counts by status, kind and provenance")
+    msub.add_parser("export", help="write the human-readable MEMORY.md")
+    msub.add_parser("fetch-model", help="download the embedding model (one-time, needs internet)")
+    msub.add_parser("reindex", help="re-embed everything (hub must be stopped)")
     args = parser.parse_args(argv)
 
     load_env()
 
     if args.command == "doctor":
-        checks = run_checks(deep=args.deep, providers=args.providers)
+        checks = run_checks(deep=args.deep, providers=args.providers, memory=args.memory)
         sys.stdout.write(format_report(checks) + "\n")
         return 0 if all(c.ok for c in checks) else 1
 
     if args.command == "chat":
         return _chat(args)
+
+    if args.command == "memory":
+        if args.memory_command == "fetch-model":
+            return _fetch_model()
+        if args.memory_command == "reindex":
+            return _reindex(args)
+        return _memory_hub_command(args)
 
     import uvicorn
 

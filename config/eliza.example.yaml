@@ -41,3 +41,19 @@ chat:
   max_message_chars: 32000
   max_active_streams: 4
   orphan_seconds: 60          # cancel a generation nobody is listening to
+
+memory:
+  enabled: true
+  embedder: fastembed                 # "hash" = lexical-only vectors, for tests or no-download use
+  fastembed_model: BAAI/bge-small-en-v1.5   # English-focused. For multilingual use
+                                      # sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2
+                                      # then run `eliza memory reindex` with the hub stopped.
+  allow_model_download: false         # the hub never downloads; `eliza memory fetch-model` does
+  dedupe_similarity: 0.92             # uncalibrated: check the INFO lines printed by smoke_phase2
+  min_vector_similarity: 0.60         # calibrated for bge-small-en-v1.5 only; the smoke prints the
+                                      # unrelated-query ceiling and weakest good match to recalibrate
+  min_words: 3
+  max_text_chars: 1000
+  default_k: 8
+  max_k: 50
+  max_pending: 200                    # review-inbox cap

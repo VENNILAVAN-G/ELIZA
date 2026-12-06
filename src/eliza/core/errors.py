@@ -90,3 +90,31 @@ class AllProvidersFailed(ElizaError):
         detail = ", ".join(f"{name}={code}" for name, code in errors.items()) or "none"
         super().__init__(f"all providers failed ({detail})")
         self.errors = errors
+
+
+class MemoryStoreError(ElizaError):
+    """Base class for memory-store failures (named to avoid the builtin ``MemoryError``)."""
+
+    code = "memory_error"
+
+
+class MemoryUnavailable(MemoryStoreError):
+    """The memory database cannot be opened (for example sqlite-vec cannot be loaded)."""
+
+    code = "memory_unavailable"
+
+
+class EmbedderUnavailable(MemoryStoreError):
+    """The local embedding model is missing or failed. Never replaced silently by another one."""
+
+    code = "embedder_unavailable"
+
+
+class EmbedderMismatch(MemoryStoreError):
+    """The database was built with a different embedder. Run ``eliza memory reindex``."""
+
+    code = "embedder_mismatch"
+
+
+class MemoryNotFound(MemoryStoreError):
+    code = "memory_not_found"

@@ -179,11 +179,41 @@ class ChatConfig(BaseModel):
     max_events: int = Field(default=50000, ge=100)
 
 
+class MemoryConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = True
+    db_file: str = Field(default="memory.db", pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+    embedder: Literal["fastembed", "hash"] = "fastembed"
+    fastembed_model: str = "BAAI/bge-small-en-v1.5"
+    # Fail closed: the hub never downloads a model. ``eliza memory fetch-model`` does, on request.
+    allow_model_download: bool = False
+    model_cache_dir: Path | None = None  # default: <data_dir>/models
+    dedupe_similarity: float = Field(default=0.92, ge=0.5, le=1.0)
+    min_words: int = Field(default=3, ge=1, le=20)
+    max_text_chars: int = Field(default=1000, ge=20, le=10000)
+    default_k: int = Field(default=8, ge=1)
+    max_k: int = Field(default=50, ge=1)
+    rrf_k: int = Field(default=60, ge=1)
+    # Drops vector hits below this cosine similarity. 0.60 is calibrated for the default
+    # BAAI/bge-small-en-v1.5 only (smoke-measured on one machine: unrelated queries <= 0.51,
+    # good matches >= 0.65). Recalibrate with scripts/smoke_phase2.py after changing the model.
+    min_vector_similarity: float = Field(default=0.60, ge=-1.0, le=1.0)
+    max_pending: int = Field(default=200, ge=1)
+
+    @model_validator(mode="after")
+    def _check_k(self) -> Self:
+        if self.default_k > self.max_k:
+            raise ValueError("memory.default_k must not exceed memory.max_k")
+        return self
+
+
 class ElizaConfig(BaseModel):
     hub: HubConfig = Field(default_factory=HubConfig)
     router: RouterConfig = Field(default_factory=RouterConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     chat: ChatConfig = Field(default_factory=ChatConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
     data_dir: Path = Path("data")
 
 

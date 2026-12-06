@@ -12,8 +12,10 @@ from fastapi.responses import JSONResponse, Response
 from eliza import __version__
 from eliza.core.audit import AuditLog
 from eliza.core.config import ElizaConfig, load_config
-from eliza.core.errors import AuditChainError
+from eliza.core.errors import AuditChainError, ElizaError, MemoryStoreError
 from eliza.hub.chat import RouterLike, StreamManager, build_chat_router
+from eliza.hub.memory_api import build_memory_router
+from eliza.memory import MemoryStore
 from eliza.privacy.wall import PrivacyWall
 from eliza.router.router import Router
 
@@ -37,13 +39,18 @@ def _hostname(host_header: str) -> str:
 
 
 def create_app(
-    config: ElizaConfig, audit: AuditLog | None = None, *, router: RouterLike | None = None
+    config: ElizaConfig,
+    audit: AuditLog | None = None,
+    *,
+    router: RouterLike | None = None,
+    memory: MemoryStore | None = None,
 ) -> FastAPI:
     audit_log = audit or AuditLog(config.data_dir / "audit.jsonl")
     allowed = config.hub.allowed_hosts()
     owned_router = router is None
     active_router: RouterLike = router or Router(config.router, PrivacyWall(audit_log), audit_log)
     manager = StreamManager(config, active_router, audit_log)
+    owned_memory = memory is None and config.memory.enabled
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -51,16 +58,48 @@ def create_app(
         if not result.ok:
             raise AuditChainError(result.error or "audit chain invalid")
         audit_log.append("hub.start", {"version": __version__})
+        await _start_memory(app)
         yield
         await manager.shutdown()
+        store = getattr(app.state, "memory", None)
+        if store is not None and (owned_memory or memory is not None):
+            await store.close()
         if owned_router:
             await active_router.aclose()
         audit_log.append("hub.stop", {})
 
+    async def _start_memory(application: FastAPI) -> None:
+        """Memory failing to start must not take chat down: degrade loudly and keep serving."""
+        application.state.memory = None
+        application.state.memory_error = "memory is disabled"
+        store = memory
+        try:
+            if store is None and config.memory.enabled:
+                store = MemoryStore.create(config, audit_log)
+            if store is not None:
+                await store.open()
+                application.state.memory = store
+        except ElizaError as exc:
+            application.state.memory_error = f"{exc.code}: {str(exc)[:200]}"
+            audit_log.append("memory.unavailable", {"code": exc.code})
+            if store is not None:
+                await store.close()
+
     app = FastAPI(title="ELIZA Hub", version=__version__, lifespan=lifespan)
     app.state.router = active_router
     app.state.streams = manager
+    app.state.memory = None
+    app.state.memory_error = "memory not started"
     app.include_router(build_chat_router(config, lambda: manager))
+    app.include_router(build_memory_router())
+
+    @app.exception_handler(MemoryStoreError)
+    async def _memory_error(_request: Request, exc: MemoryStoreError) -> JSONResponse:
+        return JSONResponse(
+            {"error": exc.code, "message": str(exc)[:300]},
+            status_code=503,
+            headers=SECURITY_HEADERS,
+        )
 
     def _deny(reason: str, request: Request, status: int = 403) -> JSONResponse:
         audit_log.append(

@@ -138,11 +138,49 @@ def check_provider_keys(config: ElizaConfig) -> Check:
     return Check("provider_keys", True, ", ".join(parts) or "no cloud providers")
 
 
+def check_sqlite_vec() -> Check:
+    """sqlite-vec must load into this Python's sqlite3, and FTS5 must be compiled in."""
+    import sqlite3
+
+    import sqlite_vec
+
+    conn = sqlite3.connect(":memory:")
+    try:
+        try:
+            conn.enable_load_extension(True)
+            sqlite_vec.load(conn)
+            conn.enable_load_extension(False)
+        except (AttributeError, sqlite3.Error) as exc:
+            return Check("sqlite_vec", False, f"cannot load sqlite-vec: {exc}")
+        version = conn.execute("SELECT vec_version()").fetchone()[0]
+        try:
+            conn.execute("CREATE VIRTUAL TABLE t USING fts5(x)")
+        except sqlite3.Error:
+            return Check("sqlite_vec", False, f"sqlite-vec {version} loaded but FTS5 is missing")
+        return Check("sqlite_vec", True, f"sqlite-vec {version}, FTS5 available")
+    finally:
+        conn.close()
+
+
+def check_embedder(config: ElizaConfig) -> Check:
+    """Loads the local embedding model from cache (never downloads) and embeds one sentence."""
+    from eliza.core.errors import EmbedderUnavailable
+    from eliza.memory.embedding import build_embedder
+
+    try:
+        embedder = build_embedder(config.memory, config.data_dir)
+        vector = embedder.embed(["doctor check sentence"])[0]
+    except EmbedderUnavailable as exc:
+        return Check("embedder", False, str(exc)[:300])
+    return Check("embedder", len(vector) == embedder.dim, f"{embedder.id} dim={embedder.dim}")
+
+
 def run_checks(
     config: ElizaConfig | None = None,
     *,
     deep: bool = False,
     providers: bool = False,
+    memory: bool = False,
     project_root: Path | None = None,
 ) -> list[Check]:
     results: list[Check] = []
@@ -152,11 +190,13 @@ def run_checks(
     except ConfigError as exc:
         return [Check("config", False, str(exc)[:300])]
     results += [check_python(), check_uv(), check_utf8(), check_node(), check_npm()]
-    results += [check_data_dir(cfg), check_audit(cfg)]
+    results += [check_data_dir(cfg), check_audit(cfg), check_sqlite_vec()]
     if deep:
         results.append(check_wheels(project_root or Path.cwd()))
     if providers:
         results += [check_ollama(cfg), check_provider_keys(cfg)]
+    if memory:
+        results.append(check_embedder(cfg))
     return results
 
 
